@@ -1,0 +1,96 @@
+x-postgres-env: &postgres-env
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+  DUCKLAKE_POSTGRES_DB: ${DUCKLAKE_POSTGRES_DB:-ducklake_catalog}
+
+x-minio-env: &minio-env
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+  MINIO_REGION: ${MINIO_REGION:-us-east-1}
+  MINIO_DUCKLAKE_BUCKET: ${MINIO_DUCKLAKE_BUCKET:-ducklake}
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+
+  minio:
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z-cpuv1
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MINIO_REGION: ${MINIO_REGION:-us-east-1}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+
+  minio-setup:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: ["/bin/sh", "/scripts/create-buckets.sh"]
+    environment:
+      <<: *minio-env
+    restart: "no"
+    volumes:
+      - ./infra/minio/create-buckets.sh:/scripts/create-buckets.sh:ro
+
+  seed:
+    build:
+      context: infra/duckdb
+    entrypoint: ["python", "/app/seed.py"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-setup:
+        condition: service_completed_successfully
+    environment:
+      <<: [*postgres-env, *minio-env]
+    restart: "no"
+
+  duckdb-ui:
+    build:
+      context: infra/duckdb
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-setup:
+        condition: service_completed_successfully
+      seed:
+        condition: service_completed_successfully
+    environment:
+      <<: [*postgres-env, *minio-env]
+      DUCKDB_UI_DATABASE: /var/lib/duckdb/ui.duckdb
+      DUCKDB_UI_PORT: ${DUCKDB_UI_PORT:-4213}
+      DUCKDB_UI_BACKEND_PORT: "4214"
+    ports:
+      - "${DUCKDB_UI_PORT:-4213}:${DUCKDB_UI_PORT:-4213}"
+    stdin_open: true
+    tty: true
+    volumes:
+      - duckdb_ui_data:/var/lib/duckdb
+      - duckdb_ui_home:/root/.duckdb
+
+volumes:
+  postgres_data:
+  minio_data:
+  duckdb_ui_data:
+  duckdb_ui_home:

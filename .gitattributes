@@ -1,0 +1,3 @@
+# Scripts and configs are consumed inside Linux containers -- always LF,
+# regardless of the cloning machine's core.autocrlf setting.
+* text=auto eol=lf
